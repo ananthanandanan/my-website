@@ -3,7 +3,7 @@ export const siteMetadata = {
   author: "K N Anantha Nandanan",
   headerTitle: "A.N.K",
   description:
-    "Software engineer focused on scalable backend systems, DevOps, and applied AI. Writing about things I learn and systems I build.",
+    "Member of Technical Staff at Prevalence Health, focused on scalable backend systems, DevOps, and applied AI. Writing about things I learn and systems I build.",
   language: "en-US",
   siteUrl: "https://ananthanandanan.com",
   siteRepo: "https://github.com/ananthanandanan/my-website",

@@ -41,7 +41,7 @@ export function Hero() {
           className="inline-block h-px w-5 bg-accent opacity-60"
           aria-hidden
         />
-        Product Engineer
+        Member of Technical Staff
       </div>
       <h1 className="type-hero font-(family-name:--font-libre-baskerville) mb-6 text-warm font-bold">
         Building software that
@@ -55,9 +55,10 @@ export function Hero() {
       <div className="measure-readable mb-9 type-lead">
         <p className="[&+p]:mt-[0.9rem]">
           I&apos;m <span className="text-accent">K N Anantha Nandanan</span> — a
-          software engineer focused on scalable backend systems, DevOps, and
-          applied AI. Currently building QuestCraft, an LLM-powered platform
-          that helps teachers create better assessments, faster.
+          Member of Technical Staff at Prevalence Health, focused on scalable
+          backend systems, DevOps, and applied AI. Before that, I built
+          QuestCraft, an LLM-powered platform that helps teachers create better
+          assessments, faster.
         </p>
         <p>
           I write about things I learn, systems I build, and patterns worth

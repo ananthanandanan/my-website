@@ -9,6 +9,14 @@ export interface Project {
 
 export const projectsData: Project[] = [
   {
+    title: "Binnacle",
+    description:
+      "Read-only terminal app for looking at an AWS account at a glance: services, deploys, logs, settings, and who changed what.",
+    href: "https://github.com/ananthanandanan/binnacle",
+    tools: ["Go", "Bubble Tea", "AWS SDK", "CloudFormation", "CloudWatch", "TUI"],
+    status: "published",
+  },
+  {
     title: "Reigner",
     description:
       "Open-source Python harness for citation-faithful question-answering agents, with bounded context, cost-aware model escalation, and evaluation built in.",
@@ -19,18 +27,10 @@ export const projectsData: Project[] = [
   {
     title: "Json To Many",
     description:
-      "Zero-dependency Python library and CLI for converting JSON into Markdown, XML, CSV, and HTML, with typed results and reusable templates.",
+      "Zero-dependency Python library and CLI for converting JSON into Markdown, CSV, XML, HTML, JSONL, and SQL, with typed results and reusable templates.",
     href: "https://github.com/ananthanandanan/Json_To_Many",
     tools: ["Python", "Click", "PyPI", "uv", "Ruff", "Typed API"],
     status: "published",
-  },
-  {
-    title: "Reg-Exp-Lain",
-    description:
-      "Interactive regular expression visualizer for exploring flow diagrams, testing strings in real time, and stepping through matches.",
-    href: "https://github.com/ananthanandanan/Reg-Exp-Lain",
-    tools: ["Next.js", "React 19", "React Flow", "TypeScript", "Tailwind CSS", "Zustand", "regjsparser"],
-    status: "repository",
   },
   {
     title: "My Website",

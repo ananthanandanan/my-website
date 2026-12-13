@@ -4,30 +4,30 @@ import { ProfilePhoto } from "@/components/ProfilePhoto";
 const WRAP = "mx-auto max-w-[1150px] px-6 sm:px-8";
 
 const nowItems = [
-  ["Building", "QuestCraft — LLM-powered assessment platform for teachers"],
+  ["Work", "Member of Technical Staff at Prevalence Health"],
   [
     "Learning",
-    "Mostly: find a real problem, build a real solution - while leveling up in agentic coding, system design, and DevOps.",
+    "Finding real problems and building real solutions, while getting better at agentic coding, system design, and AWS infrastructure as code.",
   ],
   ["Reading", "Shadow Slave"],
-  ["Location", "India — IST (UTC+5:30)"],
+  ["Location", "India, IST (UTC+5:30)"],
   ["Hobby", "Reading novels and listening to music"],
 ];
 
 const stackGroups = [
   {
     label: "Backend · AI",
-    tags: ["Python", "Django", "FastAPI", "LangChain", "Celery"],
+    tags: ["Python", "FastAPI", "Django", "SQLAlchemy", "Pydantic", "LangChain", "Gemini", "OpenAI", "Go"],
     accent: true,
   },
   {
-    label: "Infra · Tooling",
-    tags: ["PostgreSQL", "Docker", "Linux", "Nginx", "RabbitMQ", "MinIO"],
+    label: "Infra · Cloud",
+    tags: ["AWS infra", "GitHub Actions", "PostgreSQL", "Docker", "Linux"],
     accent: false,
   },
   {
     label: "Frontend",
-    tags: ["Next.js", "TypeScript", "Tailwind"],
+    tags: ["React", "Next.js", "TypeScript", "Vite", "Tailwind"],
     accent: false,
   },
 ];
@@ -43,9 +43,23 @@ const usesGroups = [
   {
     label: "Editor · Terminal",
     items: [
-      { name: "Cursor", desc: "Primary coding environment." },
-      { name: "Warp", desc: "Terminal for daily development workflows." },
-      { name: "OpenCode", desc: "CLI coding assistant in my toolkit." },
+      { name: "Claude Code", desc: "Main coding agent, in the terminal and the desktop app." },
+      { name: "Orca", desc: "Agent development environment. Each agent gets its own workspace, and I edit files and review code in the same app." },
+      { name: "Rex", desc: "Terminal for daily work, on this Mac and on my remote servers." },
+      { name: "Zed", desc: "Editor for reading code and quick edits." },
+    ],
+  },
+  {
+    label: "Remote setup",
+    items: [
+      { name: "Hetzner", desc: "Remote servers I work on through Rex." },
+      { name: "Tailscale", desc: "Private network that connects my Mac to those servers." },
+    ],
+  },
+  {
+    label: "Design",
+    items: [
+      { name: "Pen", desc: "Design tool for all my screens (pen.dev)." },
     ],
   },
   {
@@ -65,6 +79,10 @@ const usesGroups = [
         desc: "Planning, notes, and project organization.",
       },
       {
+        name: "Obsidian",
+        desc: "Personal notes kept as plain Markdown files.",
+      },
+      {
         name: "Aerospace",
         desc: "Keyboard-first window management.",
       },
@@ -82,8 +100,8 @@ const usesGroups = [
     label: "Devtools",
     items: [
       {
-        name: "Docker",
-        desc: "Containers for consistent local development.",
+        name: "OrbStack",
+        desc: "Runs Docker containers locally, lighter than Docker Desktop.",
       },
       {
         name: "Neovim",
@@ -96,6 +114,18 @@ const usesGroups = [
       {
         name: "zoxide",
         desc: "Smarter directory jumping in the terminal.",
+      },
+      {
+        name: "lazygit",
+        desc: "Git in the terminal: staging, commits, and branches.",
+      },
+      {
+        name: "gh",
+        desc: "GitHub from the command line: pull requests, releases, and the API.",
+      },
+      {
+        name: "uv",
+        desc: "Python versions, packages, and projects.",
       },
     ],
   },
@@ -124,15 +154,8 @@ export default function AboutPage() {
               K N Anantha Nandanan
             </h1>
             <p className="type-meta mt-2 uppercase tracking-[0.14em] text-text-dim">
-              Product Engineer · India
+              Member of Technical Staff · Prevalence Health
             </p>
-            <div className="type-meta mt-4 inline-flex items-center gap-2 rounded-full border border-[#2ecc7140] bg-[#2ecc7112] px-3.5 py-1.5 uppercase tracking-[0.12em] text-[#7bdc9f]">
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-[#2ecc71]"
-                aria-hidden
-              />
-              Open to opportunities
-            </div>
           </div>
           <ProfilePhoto src="/images/profile.JPG" alt="K N Anantha Nandanan" />
         </div>
@@ -167,16 +190,16 @@ export default function AboutPage() {
         {/* Bio Card */}
         <div className="rounded-xl border border-border bg-surface p-7">
           <p className="type-lead mb-4 measure-readable">
-            I&apos;m K N Anantha Nandanan — a software engineer focused on
-            scalable backend systems and applying AI to real problems. I&apos;ve
-            spent the last few years working across Django, FastAPI, and
-            LangChain — most recently on QuestCraft, an LLM-powered assessment
-            platform for teachers.
+            I&apos;m K N Anantha Nandanan, an MTS at Prevalence Health. I work
+            on features from start to finish: shaping them from a problem with
+            the team, designing the screens, building the backend, and deploying
+            it on AWS. Before Prevalence Health, I built QuestCraft, an
+            LLM-powered assessment platform for teachers.
           </p>
           <p className="type-lead mb-4 measure-readable">
-            Before that, I worked on infrastructure, DevOps, and self-hosted
-            tooling — the kind of work that keeps everything else running. I
-            care about systems that are legible, observable, and honest about
+            Backend systems and infrastructure are my strongest skills. On the
+            infrastructure side, that has meant DevOps, self-hosted tooling, and
+            lately AWS built with CloudFormation. I care about systems that are legible, observable, and honest about
             their failure modes.
           </p>
           <p className="type-lead mb-6 measure-readable">
@@ -187,8 +210,8 @@ export default function AboutPage() {
           </p>
 
           <p className="type-lead mb-6 measure-readable text-text-mid">
-            If you want to connect, collaborate, or discuss work opportunities,
-            feel free to reach out. I&apos;m always open to meaningful
+            If you want to connect, collaborate, or talk about something I&apos;ve
+            written, feel free to reach out. I&apos;m always open to meaningful
             conversations and building useful things with good people.
           </p>
 

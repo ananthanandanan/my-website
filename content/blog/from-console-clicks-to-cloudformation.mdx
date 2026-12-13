@@ -1,0 +1,615 @@
+---
+title: 'From Console Clicks to CloudFormation: Building Staging for Three Apps'
+date: '2026-12-14'
+tags: ['aws', 'devops', 'infrastructure', 'cloudformation', 'ecs', 'networking']
+draft: false
+summary: I had used the AWS console for side projects, but never worked with AWS the way a team does, through infrastructure as code. This project gave me a reason to learn it. By the end, three products had a staging environment that could not touch production. These are the mental models that got me there, starting with a fenced piece of land.
+images: ['/images/individualBlogPostImages/vpc-land-story.svg']
+layout: PostLayout
+canonicalUrl: from-console-clicks-to-cloudformation
+authors: ['default']
+---
+
+My AWS knowledge was shallow. I had used the console for a few projects, clicking until things worked. I had never used AWS the way a team does in production, where every piece of infrastructure lives in code (infrastructure as code, or IaC), gets reviewed like code, and can be rebuilt from a file. I knew what each piece did well enough to set it up through the console and find my way around. I did not know any of it as deeply as I wanted to: why a subnet is public, what a guard trusts, what happens to the data when a template changes.
+
+Then I had a reason to learn. I work at an early-stage health-tech startup that runs three products on AWS. Until then, we had no separate environments at all. Every change went straight to production, because we were moving fast and keeping things lean, and at that stage it was the right call. As the products grew, we decided it was time to be more systematic, and that meant a proper staging environment next to production. The job was to give each one a staging environment: a smaller copy of production where we could test a change before real users saw it, with no way for staging to break production. And this time it had to be built properly, in CloudFormation templates rather than console clicks.
+
+I did the work with an AI pair, and I set one rule from the start. Nothing gets created, changed, or deleted in AWS until I have seen a preview of the change and said yes. That rule made the work slower. It also meant I had to understand every command before it ran, and that is how I learned the services.
+
+This post walks through what I learned, in the order it started to make sense to me. Each idea comes with a picture or an everyday comparison, a real piece of config, and a line-by-line reading of that config. You do not need to know AWS to follow it. The examples use a made-up app called `notes`, but the shapes are the ones we run.
+
+## Why learn this when an LLM can write it
+
+An LLM wrote most of the templates in this project. So why spend weeks learning what a route table is?
+
+Because I am responsible for what they do. When a template replaces a database, the data is gone for the whole team, and "the model wrote it" is not an answer anyone at the company will accept. Designing the infrastructure and executing the change is my responsibility, whoever typed the YAML. An LLM knows a lot about AWS. That does not mean I should trust its output blindly.
+
+So the bar I set for myself was this: I must be able to read every file it writes, understand why each line is there, and see where it could have done something differently. That needs the basics, at least. Without them, I cannot review the work, and I should not run what I have not reviewed.
+
+In practice, that meant reading every template and command before it ran, and asking about anything I could not explain. Why does a route need `GatewayId`? Why does the GitHub deploy role list two subjects for one repository? Each question had a good answer, and most of the answers are in this post. Sometimes the answer was "it could be stricter", and then I decided whether to change it.
+
+The LLM wrote the plan. My job was to check it, change what needed changing, and only then say yes.
+
+## Read a command before you run it
+
+You talk to AWS from the terminal with the AWS CLI. Every command has the same four parts, in the same order:
+
+```bash
+aws ecs list-clusters --profile staging
+```
+
+| Part | What it is | In this command |
+|---|---|---|
+| `aws` | The program | Starts every command |
+| `ecs` | The AWS service you are talking to | ECS, which runs containers |
+| `list-clusters` | The action | "Show me my clusters" |
+| `--profile staging` | An option | Which saved login to use |
+
+Two options decide where the command lands. The **profile** picks the AWS account, the same way choosing a browser profile picks which email inbox you see. The **region** picks the place, such as `us-east-2` (Ohio). A perfect command with the wrong profile still runs, in the wrong account. A command in the wrong region either says "not found", or worse, builds a second copy in a region nobody ever looks at.
+
+So before anything else, I ask AWS who I am:
+
+```bash
+aws sts get-caller-identity --profile staging
+```
+
+The answer looks like this:
+
+```json
+{
+  "UserId": "AIDAEXAMPLE",
+  "Account": "123456789012",
+  "Arn": "arn:aws:iam::123456789012:user/your-name"
+}
+```
+
+`Account` is the account number, and `Arn` is the name of the identity you are using. If either is not what you expected, stop there.
+
+The action's first word tells you how careful to be:
+
+| Starts with | Does what | Example |
+|---|---|---|
+| `describe-`, `list-`, `get-` | Reads | `aws ecs list-services` |
+| `create-`, `update-`, `put-` | Changes something | `aws ecs update-service` |
+| `delete-`, `terminate-` | Removes something | `aws rds delete-db-instance` |
+
+Three commands break that pattern, and they are worth remembering:
+
+- `secretsmanager get-secret-value` is a read, but it prints the password on your screen.
+- `s3 sync --delete` looks like a copy, but it removes files in the target that are not in the source.
+- `run-` and `start-` sound harmless, but they start machines, and machines cost money.
+
+## The network is a fenced piece of land
+
+Networking was the part I understood least, and one picture fixed it.
+
+![A fenced piece of land with one main gate. Public plots hold the load balancer and the app and have a map with a road to the gate. Private plots hold the database and have a map with no road out.](/images/individualBlogPostImages/vpc-land-story.svg)
+
+Before the parts, one word: an **address**. Every machine on a network has an IP address, a number like `10.0.2.15`, the same way every house has a street address. Networking is the set of rules about which addresses can send traffic to which.
+
+A **VPC** (virtual private cloud) is your own fenced piece of land inside AWS. You pick a range of addresses for it, such as `10.0.0.0/16`. The `/16` means "every address that starts with `10.0.`", which is about 65,000 addresses. Nothing gets in or out of the land unless you build a way.
+
+The **internet gateway** is the main gate. It is the only way in from, and out to, the outside world.
+
+**Subnets** are plots on that land. Each plot gets a smaller slice of the addresses, such as `10.0.1.0/24` (256 addresses that start with `10.0.1.`). Each plot also sits on one side of town, which AWS calls an **availability zone**: a separate data center. You build every kind of plot twice, in zone A and zone B. If a data center in zone A has a power cut, the copy of your app in zone B keeps serving people.
+
+### The map decides where traffic can go
+
+A **route table** is a map. A **route table association** is the link that hands a map to a plot. Each plot holds exactly one map. One map can go to many plots.
+
+A map is a short list of rows, and each row says "if the address is in this range, go this way". Here is the map our public plots hold:
+
+| Address range | Go to | Meaning |
+|---|---|---|
+| `10.0.0.0/16` | `local` | Any address on our land: stay inside |
+| `0.0.0.0/0` | internet gateway | Every address in the world: go out the main gate |
+
+`0.0.0.0/0` matches every address that exists. When two rows match, AWS uses the narrower one. So the land row always wins for addresses on our land, and the gate row catches everything else. Two examples:
+
+- The app calls the database at `10.0.2.15`. That address starts with `10.0.`, so it matches the land row. The traffic stays inside.
+- The app calls an outside service, such as an email provider. That address does not start with `10.0.`, so only the gate row matches. The traffic goes out the main gate.
+
+The private plots hold a different map, with only the land row. If the database tried to reach the internet, no row would match, and AWS would drop the traffic.
+
+In CloudFormation, the public map, its road to the gate, and its link to one plot look like this. Each block is one thing AWS will create:
+
+```yaml
+PublicRoutes:
+  Type: AWS::EC2::RouteTable
+  Properties:
+    VpcId: !Ref Vpc
+
+PublicInternetRoute:
+  Type: AWS::EC2::Route
+  Properties:
+    RouteTableId: !Ref PublicRoutes
+    DestinationCidrBlock: 0.0.0.0/0
+    GatewayId: !Ref InternetGateway
+
+PublicRoutesA:
+  Type: AWS::EC2::SubnetRouteTableAssociation
+  Properties:
+    SubnetId: !Ref PublicSubnetA
+    RouteTableId: !Ref PublicRoutes
+```
+
+Read it like this:
+
+| Block | What it creates | In the story |
+|---|---|---|
+| `PublicRoutes` | An empty route table on our VPC | A blank map |
+| `PublicInternetRoute` | A row on that map: `0.0.0.0/0` goes to the internet gateway | Draws the road to the gate |
+| `PublicRoutesA` | Links the map to `PublicSubnetA` | Hands the map to plot A |
+
+`!Ref` means "the thing with this name, elsewhere in the same file". So `!Ref InternetGateway` points at the gate defined further up. You never write the `local` row. AWS adds it to every map.
+
+Why does the route need `GatewayId` at all? Because every row on a map has two halves:
+
+| Half | Question it answers | In this route |
+|---|---|---|
+| Destination | Which addresses does this row match? | `DestinationCidrBlock: 0.0.0.0/0`, every address |
+| Target | Where do matching packets go? | `GatewayId: !Ref InternetGateway`, out the main gate |
+
+A destination with no target is a road sign that says "everywhere else" with no arrow, and AWS refuses to create it. `GatewayId` is one kind of target. Other routes point somewhere else, with a different field: `NatGatewayId` for a one-way exit that lets private machines go out while nothing comes in, or `VpcPeeringConnectionId` for a private road to another VPC. Each route has exactly one target.
+
+The private map and its links have the same shape, with one block missing:
+
+```yaml
+PrivateRoutes:
+  Type: AWS::EC2::RouteTable
+  Properties:
+    VpcId: !Ref Vpc
+
+PrivateRoutesA:
+  Type: AWS::EC2::SubnetRouteTableAssociation
+  Properties:
+    SubnetId: !Ref PrivateSubnetA
+    RouteTableId: !Ref PrivateRoutes
+
+PrivateRoutesB:
+  Type: AWS::EC2::SubnetRouteTableAssociation
+  Properties:
+    SubnetId: !Ref PrivateSubnetB
+    RouteTableId: !Ref PrivateRoutes
+```
+
+There is no `PrivateInternetRoute`. The private map holds only the `local` row that AWS adds by itself, so traffic from the private plots can go anywhere on the land and nowhere else.
+
+That was the first real surprise of the project: AWS has no "public" switch on a subnet. A subnet is public only because its map has a row to the gate. In our template, the one thing that separates the public plots from the private ones is the `PublicInternetRoute` block, with its `GatewayId` pointing at the gate. The names `PublicSubnetA` and `PrivateSubnetA` are labels for people. AWS ignores them. Link `PrivateSubnetA` to `PublicRoutes` by mistake, and it is now public, whatever it is called.
+
+A road to the gate is not enough on its own. For someone on the internet to reach a machine, the machine also needs a **public address**: one that the rest of the world can see, as well as its private `10.0.x.x` address. A house on a public road still needs a number on the door before anyone can deliver to it. Our load balancer has a public address, so visitors can reach it. Our database does not, so even a road would not lead strangers to it.
+
+### The guards decide who gets in
+
+**Security groups** are the guards, one at each building's door. A guard checks two things: which **port** you are knocking on, and who you are.
+
+A port is a numbered door on a machine. One machine can run several programs, and each one listens at its own door. Some numbers are conventions: `443` is HTTPS (websites), `5432` is PostgreSQL (databases). Our app listens on `8000`.
+
+Here is what happens when a visitor opens the `notes` site:
+
+1. The visitor's browser knocks on the load balancer's door `443`. The load balancer's guard lets in anyone, because the site is public.
+2. The load balancer passes the request to the app on door `8000`. The app's guard lets in only the load balancer.
+3. The app asks the database a question on door `5432`. The database's guard lets in only the app.
+4. The answer travels back the same way.
+
+Each guard trusts only the building before it. The strict way to write the database guard names the app's guard as the only allowed source:
+
+```yaml
+DatabaseSecurityGroup:
+  Type: AWS::EC2::SecurityGroup
+  Properties:
+    GroupDescription: Postgres from the app only
+    VpcId: !Ref Vpc
+    SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 5432
+        ToPort: 5432
+        SourceSecurityGroupId: !Ref AppSecurityGroup
+```
+
+| Line | Meaning |
+|---|---|
+| `SecurityGroupIngress` | The list of who may come in ("ingress" means incoming) |
+| `IpProtocol: tcp` | The kind of connection, the normal kind for databases and websites |
+| `FromPort: 5432`, `ToPort: 5432` | Only door `5432`. A range, so here it is one door |
+| `SourceSecurityGroupId` | Only machines that carry the app's guard badge |
+
+Anything not on the list is refused. There is no "deny" line to write. Our staging database is one step looser than this. Its guard accepts door `5432` from any address inside the VPC (`CidrIp: 10.0.0.0/16` in this example). Anything we run on our land can reach it, but nothing outside can.
+
+`0.0.0.0/0` shows up in guard lists too, with a different meaning from the map: "let in anyone in the world". On door `443` of a load balancer, that is the point. On door `5432` of a database, it means strangers can try passwords all day.
+
+So a database gets three locks, and each one is a single line in the template:
+
+```yaml
+Database:
+  Type: AWS::RDS::DBInstance
+  Properties:
+    PubliclyAccessible: false                  # lock 1: no public address
+    DBSubnetGroupName: !Ref PrivateSubnets     # lock 2: lives on the private plots
+    VPCSecurityGroups:
+      - !Ref DatabaseSecurityGroup             # lock 3: the guard above
+```
+
+For a stranger to reach the data, all three would have to fail: the database would need a public address, a road to the gate, and a guard that lets them in.
+
+## Who can do what
+
+The network decides who can reach what. **IAM** (identity and access management) decides who can do what. Every request to AWS has three parts: who is asking, what action they want, and on which thing. IAM answers one question: allow or deny.
+
+The rules are written as **policies**. A policy reads almost like a sentence:
+
+```yaml
+Effect: Allow
+Action: ecs:UpdateService
+Resource: arn:aws:ecs:*:*:service/notes-staging/*
+```
+
+| Line | Meaning |
+|---|---|
+| `Effect: Allow` | This rule gives permission |
+| `Action: ecs:UpdateService` | The permission to change an ECS service, for example to deploy a new version |
+| `Resource: ...service/notes-staging/*` | Only on services in the `notes-staging` cluster. The `*` means "any" |
+
+Read it as: allow updating services, but only the ones in the `notes-staging` cluster. An **ARN** (Amazon resource name), the long `arn:aws:...` string, is the full name of one thing in AWS, the way a file path is the full name of one file.
+
+The distinction that mattered most was users against roles. A **user** is like a staff member with a permanent key card. If the key card is copied, it works until somebody notices. A **role** is like a visitor badge. Someone borrows it at the front desk, it works for an hour, and then it expires on its own. A role has two lists:
+
+- A **trust policy** says who may borrow the badge.
+- A **permission policy** says what the badge opens.
+
+Both must say yes.
+
+Two rules made IAM feel safe instead of scary. First, one Deny beats any number of Allows. You can allow everything in staging and also deny anything with `prod` in its name, and the Deny wins even if a later policy is too generous.
+
+Second, GitHub can deploy with no saved keys at all. When a GitHub workflow runs, GitHub hands it a signed note that says which repository and which branch it is running from. AWS checks the signature, reads the note, and compares it with the trust policy. This handshake is called **OIDC**. The trust policy for our deploy role looks like this:
+
+```yaml
+GitHubDeployRole:
+  Type: AWS::IAM::Role
+  Properties:
+    AssumeRolePolicyDocument:
+      Statement:
+        - Effect: Allow
+          Principal:
+            Federated: !Ref GitHubOidcProvider
+          Action: sts:AssumeRoleWithWebIdentity
+          Condition:
+            StringEquals:
+              token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              token.actions.githubusercontent.com:sub: repo:acme/notes:ref:refs/heads/dev
+```
+
+| Line | Meaning |
+|---|---|
+| `Principal: Federated: ...` | The borrower is GitHub, proven by its signed note |
+| `Action: sts:AssumeRoleWithWebIdentity` | "Borrow this role using a signed note" |
+| `aud: sts.amazonaws.com` | The note must be addressed to AWS |
+| `sub: repo:acme/notes:ref:refs/heads/dev` | The note must say: repository `acme/notes`, branch `dev` |
+
+A run from the `main` branch, from someone's fork, or from any other repository carries a different `sub`, and AWS refuses to hand over the badge. No password is stored anywhere, so there is no password to leak.
+
+## Cluster, service, task
+
+Our apps run in **containers**. A container image is your app packed together with everything it needs to run: the code, the language runtime, and the libraries. It runs the same on a laptop as on AWS. **ECR** is the shelf where AWS stores those images. **ECS** is the AWS service that takes an image from the shelf and runs it.
+
+ECS has three levels. Think of a restaurant:
+
+| ECS level | What it is | In a restaurant |
+|---|---|---|
+| **Cluster** | A group that holds services | The restaurant |
+| **Service** | One app, kept running at a set number of copies | The rule "always have two cooks on the grill" |
+| **Task** | One running copy of the app | One cook at the grill |
+
+If a cook goes home sick, the service notices that only one is left and calls in another. When you deploy a new version, the service brings in new cooks first, checks that they can cook, and only then sends the old ones home. There is always someone at the grill.
+
+Under the hood, each task is a container on a machine that AWS brings up for you. With **Fargate**, you never see or manage that machine. One cluster can hold many services: our `notes-staging` cluster could hold an API service and a background worker service side by side.
+
+You can walk down the three levels from the CLI:
+
+```bash
+aws ecs list-services --cluster notes-staging
+aws ecs list-tasks --cluster notes-staging --service-name notes-staging
+aws ecs describe-tasks --cluster notes-staging --tasks <task-id>
+```
+
+The first command lists the services in the cluster. The second lists the running copies of one service. The third shows the details of one copy: when it started, whether it is healthy, and which image it runs.
+
+### The recipe: a task definition
+
+The recipe for a task is the **task definition**. Here is the part of a recipe that matters most:
+
+```json
+{
+  "family": "notes-staging",
+  "cpu": "1024",
+  "memory": "2048",
+  "containerDefinitions": [{
+    "name": "api",
+    "image": "<registry>/notes-staging@sha256:<digest>",
+    "portMappings": [{ "containerPort": 8000 }],
+    "environment": [{ "name": "APP_ENV", "value": "staging" }],
+    "secrets": [{ "name": "DATABASE_PASSWORD", "valueFrom": "<secret-arn>:password::" }]
+  }]
+}
+```
+
+| Line | Meaning |
+|---|---|
+| `family` | The recipe's name. Each edit makes a new numbered version: `notes-staging:1`, `notes-staging:2`, and so on |
+| `cpu: 1024` | One virtual CPU. ECS counts CPU in units of 1024 |
+| `memory: 2048` | 2 GB of memory, counted in megabytes |
+| `image` | Which image to take from the shelf |
+| `containerPort: 8000` | The door the app listens on |
+| `environment` | Plain settings the app reads when it starts |
+| `secrets` | Settings whose values live in Secrets Manager |
+
+Old versions of the recipe stay. If version 7 breaks, you point the service back at version 6.
+
+Two details in that recipe took me a while to appreciate. First, we point at the image by its `sha256` **digest**, not by a tag. A tag is a sticky note on the shelf, such as `latest`, and anyone can move the sticky note to a different image. A digest is a fingerprint of the image's exact contents, so it can only ever mean one image. If staging tested the image with digest `sha256:9f2c...`, that is exactly what runs.
+
+Second, the `secrets` entry holds where the password lives, not the password. When a task starts, ECS fetches the value from Secrets Manager and hands it to the app. The password never appears in the recipe, the template, or Git.
+
+### One-off jobs: a task with no service
+
+Not every task belongs to a service. Some jobs only need to run once, such as setting up a new database or running a **migration**. A migration is a script that changes the shape of the database, for example adding a column that the new version of the app needs.
+
+You start that kind of task yourself. It does its work, then stops. No service is watching it, so nothing starts it again. An API needs a service because it must stay up. A migration needs only a task because it must finish. In the restaurant, it is the person who comes in once to fix the oven, then leaves.
+
+We have two kinds of one-off task. The first runs once per product, when the product is first set up. All three products share one database server, and this task gives the new product its own database and its own logins on that server. Here is a trimmed version of the recipe, from the product's `foundation.yaml`:
+
+```yaml
+DatabaseSetup:
+  Type: AWS::ECS::TaskDefinition
+  Properties:
+    Family: notes-staging-database-setup
+    ContainerDefinitions:
+      - Name: psql
+        Image: public.ecr.aws/docker/library/postgres:17-alpine
+        Command:
+          - |
+            psql -d postgres <<'SQL'
+            CREATE ROLE notes_migrator LOGIN;
+            CREATE ROLE notes_app LOGIN;
+            CREATE DATABASE notes OWNER notes_migrator;
+            REVOKE ALL ON DATABASE notes FROM PUBLIC;
+            GRANT CONNECT ON DATABASE notes TO notes_app;
+            SQL
+            echo "Database ready."
+        Environment:
+          - Name: PGHOST
+            Value: !ImportValue staging-shared-DatabaseHost
+        Secrets:
+          - Name: PGPASSWORD
+            ValueFrom: !Sub '${DatabaseAdminSecretArn}:password::'
+```
+
+| Line | Meaning |
+|---|---|
+| `Image: ...postgres:17-alpine` | Not our app. The plain PostgreSQL image, because all this job needs is the `psql` tool |
+| `CREATE ROLE notes_migrator` | A login for migrations. It owns the tables |
+| `CREATE ROLE notes_app` | A login for the running app. It can read and write data, but not change the tables' shape |
+| `CREATE DATABASE notes OWNER notes_migrator` | The product's own database on the shared server |
+| `REVOKE ALL ... FROM PUBLIC` | Close the database to every other login on the server, including the other products' logins |
+| `GRANT CONNECT ... TO notes_app` | Then open it again, for the app login only |
+| `PGHOST: !ImportValue ...` | Which server to connect to, read from the shared stack's exports |
+| `PGPASSWORD` | The server's admin password, fetched from Secrets Manager when the task starts |
+
+The real script does a little more: it sets the two passwords from their own secrets, skips any step that is already done, and grants the app login access to every table the migrator creates later. Because it skips finished steps, running it twice does no harm.
+
+We started this task by hand, once per product, with `aws ecs run-task`. It printed "Database ready." and stopped. After that, the `REVOKE` line is what keeps the products apart: one product's login cannot open another product's database, even though both live on the same server.
+
+The second kind runs on every deploy: the migration.
+
+Nobody types the migration commands by hand. They live in a script in the repository, `scripts/migrate-staging.sh`, and the GitHub workflow runs that script on every deploy, with the new image, before the service gets it. Production has its own script with its own fixed names, so the staging script has no way to point at the production database. Here is the core of the staging one:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+CLUSTER=notes-staging
+
+# 1. Ask the shared stack which plots to run in.
+subnets=$(aws cloudformation describe-stacks --stack-name staging-shared \
+  --query "Stacks[0].Outputs[?OutputKey=='PublicSubnets'].OutputValue | [0]" \
+  --output text)
+
+# 2. Start the job, and keep its name (the task ARN) in a variable.
+task=$(aws ecs run-task \
+  --cluster "$CLUSTER" \
+  --task-definition notes-staging-migrations \
+  --launch-type FARGATE \
+  --network-configuration "awsvpcConfiguration={subnets=[$subnets],assignPublicIp=ENABLED}" \
+  --query 'tasks[0].taskArn' --output text)
+
+# 3. Wait for the job to finish.
+aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$task"
+
+# 4. Read how it ended.
+code=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" \
+  --query 'tasks[0].containers[0].exitCode' --output text)
+if [[ "$code" != 0 ]]; then
+  echo "Migration failed with exit code $code" >&2
+  exit 1
+fi
+```
+
+| Part | Meaning |
+|---|---|
+| `set -euo pipefail` | Stop the whole script at the first command that fails |
+| `describe-stacks ... OutputKey=='PublicSubnets'` | Read the subnet IDs that `shared.yaml` exports, so nobody copies them into the script by hand |
+| `run-task` | Start one copy now, with no service around it |
+| `--task-definition notes-staging-migrations` | Use the migration recipe. Its command is `alembic upgrade head`, which applies every migration the database has not seen yet |
+| `--launch-type FARGATE` | Let AWS provide the machine |
+| `--network-configuration` | Which plots to run in. Inside the land, so it can reach the private database |
+| `assignPublicIp=ENABLED` | Give the task a public address, only so it can pull its image from the shelf |
+| `--query 'tasks[0].taskArn' --output text` | From everything `run-task` prints, keep only the new task's ARN, as plain text |
+| `task=$(...)` | Save that ARN in a variable called `task`, so later commands can refer to this exact job |
+| `wait tasks-stopped` | Pause until the job finishes |
+| `describe-tasks ... exitCode` | Read the job's **exit code**: `0` means success, anything else means failure |
+
+That is where the task ARN comes from. `run-task` answers with a long description of the task it started, and the task's ARN is one field in that answer. `--query` picks out that one field, and `$(...)` stores it. Without it, you would have to copy the ARN out of the output yourself.
+
+If the exit code is not `0`, the script exits with an error, the workflow stops, and the new code never goes live. The old app keeps running against the old database shape, and nobody sees a half-finished change.
+
+### Logs: one stream per copy
+
+Whatever the app prints goes to CloudWatch Logs. Each task writes to its own log stream, so you can read the whole service at once, with every copy merged by time, or one copy on its own:
+
+```bash
+aws logs tail /ecs/notes-staging --follow
+aws logs tail /ecs/notes-staging --log-stream-name-prefix api/<container>/<task-id>
+```
+
+The first command follows the whole service live, like watching every cook at once. The second shows one cook. When one copy misbehaves and the other does not, the second command is how you find out why.
+
+## The front door
+
+Tasks come and go, and every new one gets a new address. Visitors cannot keep up with that. The **load balancer** gives the world one steady address and passes each visitor to a live task, like a host at the restaurant door who seats each guest at an open table.
+
+Every few seconds, the load balancer asks each task for a health page. A task that stops answering gets no more visitors, and ECS replaces it. In our service template, the health check sits next to the scaling limits:
+
+```yaml
+HealthCheckPath: /ready
+ScalingTarget:
+  MinTaskCount: 1
+  MaxTaskCount: 2
+  AutoScalingMetric: AVERAGE_CPU
+  AutoScalingTargetValue: 60
+```
+
+| Line | Meaning |
+|---|---|
+| `HealthCheckPath: /ready` | The page the load balancer asks for. A `200 OK` answer means healthy |
+| `MinTaskCount: 1` | Never fewer than one copy |
+| `MaxTaskCount: 2` | Never more than two, which caps the bill |
+| `AutoScalingMetric: AVERAGE_CPU` | Decide by how busy the CPUs are |
+| `AutoScalingTargetValue: 60` | Aim for about 60 percent. Busier, add a copy. Quieter, remove one |
+
+On a quiet day, staging runs one copy. During a load test, it grows to two on its own and shrinks back afterwards.
+
+## Infrastructure as three files
+
+We did not click any of this together in the console. Every piece is written in a **CloudFormation** template: a YAML file that lists what should exist. CloudFormation reads the file and makes AWS match it.
+
+The console is like building furniture by hand and hoping you remember how. A template is the assembly manual. Anyone can read it, review a change to it like code, and build the same thing again.
+
+One template with one set of inputs becomes one **stack**: the group of real things AWS created from that file. Change the file and update the stack, and AWS changes the real things to match.
+
+### Preview every change
+
+Before any change, CloudFormation can show a **change set**: a preview of every add, modify, and remove. Nothing happens until you execute it.
+
+```bash
+aws cloudformation create-change-set \
+  --stack-name notes-staging-foundation \
+  --change-set-name add-log-retention \
+  --template-body file://infra/staging/foundation.yaml
+
+aws cloudformation describe-change-set \
+  --stack-name notes-staging-foundation \
+  --change-set-name add-log-retention
+```
+
+The first command says "here is the new file, tell me what would change". The second shows the answer, which reads like this:
+
+| Action | Resource | Replacement |
+|---|---|---|
+| Modify | `LogGroup` | False |
+
+That reads: "the log group will be changed in place, and nothing will be deleted or rebuilt." Only after reading it did I run `execute-change-set`. That preview is what made my "preview first, then yes" rule practical.
+
+### Split by how often things change
+
+We split each environment into three templates:
+
+1. **`shared.yaml`: the land and the building.** The VPC, the plots, the gate, the maps, and one database server. All three products share it, and it almost never changes.
+2. **`foundation.yaml`: one product's rooms and keys.** The image shelf, the cluster, the log group, the secrets, the login user pool, the roles, the database setup task, and the role GitHub borrows to deploy. It changes now and then.
+3. **`service.yaml`: the running app.** It takes the image as an input and changes on every deploy.
+
+Think of an apartment building. The building, its land, and its plumbing are shared, and they rarely change. Each tenant has their own locks, keys, and rooms. What happens inside each room changes every day. The database works the same way: one shared server, and inside it, one database per product, made by the setup task you saw earlier.
+
+A few practices made this split work:
+
+- **Split by how often a part changes and how much breaks if it goes wrong.** A deploy updates only the service stack. It has no way to touch the network or the database, so a bad deploy can break the app but not the land.
+- **Lower layers export values, and higher layers import them.** The foundation stack publishes its cluster name as an export. The service stack reads it instead of typing it again:
+
+  ```yaml
+  Cluster:
+    Fn::ImportValue: !Sub ${FoundationStack}-Cluster
+  ```
+
+  `!Sub` fills in the blank, so `${FoundationStack}-Cluster` becomes `notes-staging-foundation-Cluster`. `Fn::ImportValue` reads the value published under that name. If the foundation ever renames the cluster, the service picks up the new name, and nobody has to find every copy by hand.
+
+- **Templates hold the names of secrets, never their values.** The task reads the value from Secrets Manager when it starts, as in the recipe above.
+- **Put two seat belts on data.** Some template changes make AWS throw a resource away and build a new one. For a database, that means the data goes with it. Two settings decide what happens first:
+
+  ```yaml
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DeletionProtection: true
+      BackupRetentionPeriod: 7
+  ```
+
+  | Line | Protects against |
+  |---|---|
+  | `DeletionPolicy: Snapshot` | Removing the database from the template, or deleting the stack. AWS saves a full copy first |
+  | `UpdateReplacePolicy: Snapshot` | A change that forces AWS to build a new database. AWS saves the old one first |
+  | `DeletionProtection: true` | Any delete at all, from the template, the console, or the CLI. AWS refuses |
+  | `BackupRetentionPeriod: 7` | Mistakes inside the data. AWS keeps daily backups for 7 days |
+
+  The first two cover different events, so set both.
+
+- **Read the change set every time,** and look hardest at any row where `Replacement` is `True`. For a task definition, that is normal: every new recipe is a new version. For a database, it can mean losing the data.
+
+## From push to staging
+
+A branch picks the target. A push to `dev` deploys staging, and a push to `main` deploys production. When I push to `dev`, one GitHub workflow runs these steps in order:
+
+1. Run the tests.
+2. Build the image and push it to the ECR shelf, labelled with the commit.
+3. Run `scripts/migrate-staging.sh`, which runs the migration as a one-off task with the new image.
+4. Update the service stack with the new image digest, and wait for CloudFormation to finish.
+
+If any step fails, the steps after it do not run. A failing test never builds an image. A failed migration never reaches step 4. The previous version keeps running the whole time.
+
+The lesson here was about where the real lock sits. Both the workflow file and the trust policy live in the repository, and anyone who can push can edit either one. The difference is when an edit takes effect.
+
+- **The workflow file** takes effect on the next push. GitHub runs whatever workflow is in the commit, so if someone changes "deploy from `dev`" to "deploy from my branch", their branch runs the deploy steps right away.
+- **The trust policy** lives in `foundation.yaml`, and editing that file changes nothing in AWS until someone updates the foundation stack. The deploy role cannot do that. It can update the service stack, which holds the running app: its image, environment variables, size, and scaling. It can only read the foundation and shared stacks. So a changed trust policy sits in the file until a person with admin access reviews it and applies it.
+
+That is why the rule "only `dev` may deploy to staging" lives in the `sub` condition of the deploy role you saw earlier. If someone edits the workflow to deploy from another branch, the workflow runs, asks AWS for the role, and AWS says no, because the note from GitHub names the wrong branch.
+
+## Staging that cannot hurt production
+
+Staging is the same design at a smaller size: its own service, database, secrets, user pool, and web address. We kept to three rules:
+
+- **No real patient data.** Staging uses made-up data only. Copying a production backup into staging puts patient data where more people and weaker rules are.
+- **No cross lines.** Staging cannot reach production's database, secrets, or buckets. The roles and guards are written so that it is not allowed, not only so that nobody tries. If a staging role tries to read a production secret, IAM says no.
+- **Names and tags that say where you are.** A name like `notes-staging-api` and an `env: staging` tag let rules, bills, and people all tell the two apart. A Deny rule can match `*prod*` only if production things have `prod` in their names.
+
+Some rules are about what staging should not do at all. Staging talks to test data, but the outside world is real. A test that sends an email sends a real email. So one of our staging services starts with its outbound features switched off in the template itself:
+
+```yaml
+Environment:
+  - Name: NOTIFICATIONS_ENABLED
+    Value: 'false'
+```
+
+The app reads this setting when it starts. With it off, a test can create a patient called "Test Person" with a real-looking phone number, and nobody's phone rings.
+
+## What I would tell myself on day one
+
+If I had to set up staging and production again from nothing, I would work in this order:
+
+1. **Give the LLM read-only access first.** Make an AWS profile that can look at everything and change nothing, and let the LLM use that while you plan. It can read what already exists without any risk of breaking it.
+2. **Plan the services before any YAML.** Go back and forth with the LLM on which services you need, the trade-offs between them, and how much CPU and memory each piece should get. Ask why, every time.
+3. **Draw the plan.** Turn it into a picture, such as a small HTML page, that shows every service and how they connect: which plot each one sits on, which guard lets what in, and where traffic flows. This was the single most useful step for me. A mistake in a drawing takes a minute to fix. The same mistake in a running database is much harder.
+4. **Then generate the templates.** Once the picture looks right, have the LLM write the YAML.
+5. **Check the templates against the picture.** Use the land, the maps, and the guards to trace every box and arrow in the drawing to a block in the YAML. If something is in the drawing but not the files, or in the files but not the drawing, stop and find out why.
+6. **Review every command, then let the LLM run it.** Read the change set, check which account you are in, and only then say yes.
+
+The LLM made all of this faster and less tiring. More than that, it let me learn while I built. Many of the questions I asked about lines I did not understand became sections of this post. Without an LLM, I would have spent those weeks reading documentation before writing a single template.
+
+Infrastructure is one of the foundations of any company, and it is a good place to let an LLM push you to think and learn more. It knows things about AWS that you do not know yet. If you keep asking and keep checking, you come out with two things: infrastructure that works, and enough understanding of it to review the next change yourself.

@@ -215,6 +215,46 @@ body::before {
 .prose-post li {
   margin-bottom: 0.4rem;
 }
+.prose-post table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 1.5rem 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+.prose-post thead th {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 500;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-align: left;
+}
+.prose-post th,
+.prose-post td {
+  padding: 0.6rem 0.9rem;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-soft);
+}
+.prose-post td {
+  background: var(--surface);
+}
+.prose-post tbody tr:last-child td {
+  border-bottom: none;
+}
+.prose-post td:first-child {
+  white-space: nowrap;
+  color: var(--text);
+}
+.prose-post td code {
+  white-space: nowrap;
+}
 
 .definition-list__badge {
   display: inline-block;
